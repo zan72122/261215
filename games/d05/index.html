@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>こたつと けいと</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #e9d9c0;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  #stage { position: fixed; inset: 0; }
+  #stage canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
+  #stage canvas#sky { z-index: 0; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<script src="js/core.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/scene.js"></script>
+<script src="js/yarn.js"></script>
+<script src="js/knit.js"></script>
+<script src="js/items.js"></script>
+<script src="js/cat.js"></script>
+<script src="js/base.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
