@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#5cc3dc">
+<title>すいそう</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #5cc3dc;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
+  #c { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; touch-action: none; }
+  #overlay { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  /* 水槽の窓のふち（ほんのり） */
+  #frame { position: fixed; inset: 0; pointer-events: none; border-radius: 26px;
+    box-shadow: inset 0 0 0 6px rgba(20, 60, 80, 0.22), inset 0 0 90px rgba(0, 40, 70, 0.28); }
+  .ripple { position: absolute; width: 120px; height: 120px; margin: -60px 0 0 -60px; border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, 0.85); box-shadow: 0 0 18px rgba(255, 255, 255, 0.6);
+    animation: rip 0.85s ease-out forwards; }
+  @keyframes rip { from { transform: scale(0.15); opacity: 0.95; } to { transform: scale(1.25); opacity: 0; } }
+  #hand { position: absolute; left: 0; top: 0; width: 88px; height: 110px; opacity: 0; transition: opacity 0.6s; will-change: transform; }
+  #hand.on { opacity: 0.95; }
+  #hand .inner { position: absolute; inset: 0; transform-origin: 47% 4%; animation: press 1.6s ease-in-out infinite; filter: drop-shadow(0 4px 6px rgba(0, 40, 60, 0.35)); }
+  #hand .tapring { position: absolute; left: 41px; top: 3px; width: 70px; height: 70px; margin: -35px 0 0 -35px; border-radius: 50%;
+    border: 4px solid rgba(255, 255, 255, 0.9); opacity: 0; animation: ring 1.6s ease-out infinite; }
+  @keyframes press { 0%, 100% { transform: translate(10px, 26px); } 40% { transform: translate(0, 0) scale(0.96); } 55% { transform: translate(0, 0) scale(0.96); } }
+  @keyframes ring { 0%, 40% { transform: scale(0.2); opacity: 0; } 45% { opacity: 1; } 100% { transform: scale(1.3); opacity: 0; } }
+  /* 読み込み中：泡がのぼる */
+  #loader { position: fixed; inset: 0; background: linear-gradient(#bfeefa, #5cc3dc 55%, #3aa6c6); transition: opacity 1s; pointer-events: none; }
+  #loader.gone { opacity: 0; }
+  #loader i { position: absolute; bottom: 30%; width: 34px; height: 34px; border-radius: 50%; border: 3px solid rgba(255, 255, 255, 0.9);
+    background: radial-gradient(circle at 32% 30%, #fff 0 14%, rgba(255, 255, 255, 0.15) 16%); animation: up 1.8s ease-in infinite; }
+  #loader i:nth-child(1) { left: calc(50% - 70px); animation-delay: 0s; }
+  #loader i:nth-child(2) { left: calc(50% - 17px); animation-delay: 0.6s; width: 44px; height: 44px; }
+  #loader i:nth-child(3) { left: calc(50% + 40px); animation-delay: 1.2s; }
+  #loader.err i { animation-play-state: paused; opacity: 0.4; }
+  @keyframes up { from { transform: translateY(0) scale(0.6); opacity: 0; } 20% { opacity: 1; } to { transform: translateY(-34vh) scale(1.1); opacity: 0; } }
+  #hud { position: fixed; left: 8px; bottom: 6px; font: 12px/1.2 monospace; color: #024; background: rgba(255, 255, 255, 0.6); padding: 2px 6px; border-radius: 4px; pointer-events: none; }
+  #hud:empty { display: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="overlay"><div id="hand"></div></div>
+<div id="frame"></div>
+<div id="loader"><i></i><i></i><i></i></div>
+<div id="hud"></div>
+<script type="module" src="game.js"></script>
+</body>
+</html>
