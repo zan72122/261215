@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#efe6d6">
+<title>こぐちの おひめさま</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #efe6d6;
+    touch-action: none; overscroll-behavior: none;
+    -webkit-user-select: none; user-select: none;
+    -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+  }
+  canvas { position: fixed; left: 0; top: 0; display: block; touch-action: none; }
+  #sky { z-index: 1; }
+  #bg { z-index: 2; }
+  #beam { z-index: 3; pointer-events: none; mix-blend-mode: screen; opacity: .6; }
+  #main { z-index: 4; }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+<canvas id="bg"></canvas>
+<canvas id="beam"></canvas>
+<canvas id="main"></canvas>
+<script src="main.js"></script>
+</body>
+</html>
