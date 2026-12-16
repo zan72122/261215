@@ -47,6 +47,7 @@ async function boot() {
   W.puffs = new SandPuffs(scene);
   W.bubbles = new Bubbles(scene, parts.bubbleGeo, parts.bubbleMat, parts.bubbles);
   W.show = new RingShow(W);
+  W.onRing = (active) => W.sound.setRingDuck(active);
   W.school = new School(W);
   W.fish = parts.fish.map((rec, i) => new Fish(W, rec, i));
   W.turtle = new Turtle(W, parts.turtle);
