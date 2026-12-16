@@ -188,7 +188,7 @@
     S.autoCount = 0;
     setPhase('POUR');
   }
-  function setPhase(ph) { S.phase = ph; S.phaseT = 0; }
+  function setPhase(ph) { S.phase = ph; S.phaseT = 0; SND.setPhase(ph); }
 
   // ---------- 小物を落とす ----------
   var lastColor = -1;
