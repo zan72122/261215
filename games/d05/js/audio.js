@@ -5,6 +5,7 @@ const Snd = {
   init() {
     if (this.ctx) {
       if (this.ctx.state === 'suspended') this.ctx.resume();
+      this.startBgm();
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -40,6 +41,7 @@ const Snd = {
     // iOS 解錠
     const o = ctx.createOscillator(), og = ctx.createGain();
     og.gain.value = 0.0001; o.connect(og); og.connect(this.master); o.start(); o.stop(ctx.currentTime + 0.05);
+    this.startBgm();
   },
   ok() { return this.ctx && this.ctx.state === 'running'; },
   rustle(v) {
@@ -59,6 +61,7 @@ const Snd = {
     const ctx = this.ctx, now = ctx.currentTime;
     if (now - this.lastPop < 0.06) return;
     this.lastPop = now;
+    this.bgmDuckAbs('knit', 0.079, 0.05, 0.3, 0.3);
     const f = 520 * Math.pow(2, semi / 12);
     const o = ctx.createOscillator();
     o.type = 'sine';
@@ -135,5 +138,58 @@ const Snd = {
     const f = this.noise(now, dur || 1.6, 'bandpass', 500, 1.2, 0.1, 0.6);
     f.frequency.setValueAtTime(400, now);
     f.frequency.exponentialRampToValueAtTime(1800, now + (dur || 1.6));
+  },
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d05 準拠）
+  // ルーティング: BGM用 GainNode を既存 master の配下に接続。
+  // 定数: LOOP_START=0.9, LOOP_END=96.9, BGM_GAIN=0.158,
+  //       DUCK_GAIN=0.056（秘密基地完成）, KNIT_DUCK_GAIN=0.079（編む音の連打）
+  // ------------------------------------------------------------------
+  bgm: {
+    url: 'bgm_d05.mp3', base: 0.158, startOffset: 0.4, loopStart: 0.9, loopEnd: 96.9,
+    gain: null, src: null, started: false, ducks: {},
+  },
+  bgmTargetG() {
+    let t = this.bgm.base;
+    for (const k in this.bgm.ducks) t = Math.min(t, this.bgm.ducks[k].g);
+    return t;
+  },
+  bgmApplyG(tau) {
+    if (!this.bgm.gain || !this.ctx) return;
+    this.bgm.gain.gain.setTargetAtTime(this.bgmTargetG(), this.ctx.currentTime, tau || 0.08);
+  },
+  bgmDuckAbs(key, g, attack, hold, release) {
+    this.bgm.ducks[key] = { g, exp: Date.now() + (attack + hold) * 1000, rel: release };
+    this.bgmApplyG(Math.max(0.02, attack / 3));
+    setTimeout(() => this.bgmDuckExpireG(key), (attack + hold) * 1000 + 40);
+  },
+  bgmDuckExpireG(key) {
+    const d = this.bgm.ducks[key]; if (!d) return;
+    const remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(() => this.bgmDuckExpireG(key), remain); return; }
+    delete this.bgm.ducks[key];
+    this.bgmApplyG(Math.max(0.02, d.rel / 3));
+  },
+  // 秘密基地完成時のダッキング（base.js から呼ばれる）
+  duckBgmBase() { this.bgmDuckAbs('base', 0.056, 0.1, 1.4, 1.2); },
+  startBgm() {
+    const B = this.bgm;
+    if (B.started || !this.ctx || !this.master) return;
+    B.started = true;
+    const ctx = this.ctx;
+    try {
+      B.gain = ctx.createGain(); B.gain.gain.value = 0;
+      B.gain.connect(this.master);
+      fetch(B.url).then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => {
+          const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = B.loopStart; src.loopEnd = Math.min(B.loopEnd, buf.duration);
+          src.connect(B.gain); src.start(0, B.startOffset); B.src = src;
+          B.gain.gain.setTargetAtTime(this.bgmTargetG(), ctx.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: B.gain, ctxState: () => this.ctx && this.ctx.state };
+        })
+        .catch(() => { B.started = false; B.gain = null; });
+    } catch (e) { B.started = false; }
   },
 };
