@@ -161,6 +161,7 @@ const Base = {
         fn(G.L.pile.ctx);
         Yarn.baked.push({ k: 'f', fn });
         Snd.chime([0, 4, 7, 12, 16, 19, 24], 0.12);
+        Snd.duckBgmBase();
         Game.onBaseBuilt();
       }
     }
