@@ -1217,7 +1217,7 @@
   // ------------------------------------------------------------------
   const AU = { ctx: null, master: null, noise: null };
   function initAudio() {
-    if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return; }
+    if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); bgmStart(); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     try {
       const ctx = new AC(); AU.ctx = ctx;
@@ -1230,7 +1230,81 @@
       AU.noise = nb;
       const s = ctx.createBufferSource(); s.buffer = ctx.createBuffer(1, 1, 22050); s.connect(ctx.destination); s.start(0);
       if (ctx.state === 'suspended') ctx.resume();
+      bgmStart();
     } catch (e) { AU.ctx = null; }
+  }
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d01 準拠）
+  // ルーティング: bgmGain を master／comp を通さず ctx.destination へ直結。
+  // ループ 0.0〜45.2秒、基準ゲイン 0.126（-18.0 dB）。
+  // ------------------------------------------------------------------
+  const BGM = {
+    url: 'bgm_d01.mp3', base: 0.126, startOffset: 0, loopStart: 0, loopEnd: 45.2,
+    gain: null, src: null, buf: null, started: false, el: null, useEl: false,
+    ducks: {}, holds: {}, stopped: false,
+  };
+  function bgmTarget() {
+    if (BGM.stopped) return 0;
+    let t = BGM.base;
+    for (const k in BGM.ducks) t = Math.min(t, BGM.ducks[k].g);
+    for (const k in BGM.holds) t = Math.min(t, BGM.holds[k]);
+    return t;
+  }
+  function bgmApply(tau) {
+    const t = bgmTarget();
+    if (BGM.useEl) { if (BGM.el) BGM.el.volume = Math.min(1, t); return; }
+    if (!BGM.gain || !AU.ctx) return;
+    BGM.gain.gain.setTargetAtTime(t, AU.ctx.currentTime, tau || 0.08);
+  }
+  function bgmDuck(key, db, attack, hold, release) {
+    BGM.ducks[key] = { g: BGM.base * Math.pow(10, db / 20), exp: Date.now() + (attack + hold) * 1000, rel: release };
+    bgmApply(Math.max(0.02, attack / 3));
+    setTimeout(() => bgmDuckExpire(key), (attack + hold) * 1000 + 40);
+  }
+  function bgmDuckExpire(key) {
+    const d = BGM.ducks[key]; if (!d) return;
+    const remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(() => bgmDuckExpire(key), remain); return; }
+    delete BGM.ducks[key];
+    bgmApply(Math.max(0.02, d.rel / 3));
+  }
+  function bgmSetStopped(on, fadeSec) {
+    if (BGM.stopped === on) return;
+    BGM.stopped = on;
+    if (BGM.useEl) { bgmApply(0); return; }
+    if (!BGM.gain || !AU.ctx) return;
+    BGM.gain.gain.setTargetAtTime(bgmTarget(), AU.ctx.currentTime, Math.max(0.02, (fadeSec || 0.5) / 3));
+  }
+  function bgmStart() {
+    if (BGM.started || !AU.ctx) return;
+    BGM.started = true;
+    const ctx = AU.ctx;
+    try {
+      BGM.gain = ctx.createGain(); BGM.gain.gain.value = 0;
+      BGM.gain.connect(ctx.destination);
+      fetch(BGM.url).then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => {
+          BGM.buf = buf;
+          const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = BGM.loopStart; src.loopEnd = Math.min(BGM.loopEnd, buf.duration);
+          src.connect(BGM.gain); src.start(0, BGM.startOffset); BGM.src = src;
+          BGM.gain.gain.setTargetAtTime(bgmTarget(), ctx.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: BGM.gain, ctxState: () => AU.ctx && AU.ctx.state };
+        })
+        .catch(() => bgmStartElement());
+    } catch (e) { bgmStartElement(); }
+  }
+  function bgmStartElement() {
+    // file:// 直開き等で fetch が失敗した場合のフォールバック（設計書 §6）
+    try {
+      const a = new Audio(); a.preload = 'auto'; a.src = BGM.url; a.volume = 0;
+      a.addEventListener('timeupdate', () => { if (a.currentTime >= BGM.loopEnd) { try { a.currentTime = BGM.loopStart; } catch (e) {} } });
+      BGM.el = a; BGM.useEl = true;
+      const p = a.play();
+      const done = () => { a.volume = Math.min(1, bgmTarget()); window.__lyriaBgm = { started: true, mode: 'element', el: a }; };
+      if (p && p.then) p.then(done).catch(() => {}); else done();
+    } catch (e) { /* BGM がなくても遊べる */ }
   }
   function partialTone(f, t, vol, parts) {
     const c = AU.ctx;
@@ -1260,7 +1334,7 @@
     s.connect(f); f.connect(gn); gn.connect(AU.master);
     s.start(t, Math.random() * 0.8); s.stop(t + dur + 0.05);
   }
-  const rustle = (vol) => noiseHit(0.07 + Math.random() * 0.04, vol, 'bandpass', 2600 + Math.random() * 1600, 0.9);
+  const rustle = (vol) => { bgmDuck('page', -3.0, 0.05, 0.3, 0.5); noiseHit(0.07 + Math.random() * 0.04, vol, 'bandpass', 2600 + Math.random() * 1600, 0.9); };
   function whoosh() {
     if (!AU.ctx || !AU.noise) return;
     const c = AU.ctx, t = c.currentTime + 0.01;
@@ -1347,9 +1421,9 @@
     zig = score >= 0 ? [1, -1, 1] : [-1, 1, -1];
     whoosh(); glow = 1; beamBoost = 1; awakeT = -99;
   }
-  function startDance() { setState('dance'); playWaltz(); }
+  function startDance() { setState('dance'); bgmSetStopped(true, 0.5); playWaltz(); }
   function startTuck() {
-    setState('tuck');
+    setState('tuck'); bgmSetStopped(false, 1.0);
     const slot = round % SLOTS.length;
     const old = bookmarks.find(m => m.slot === slot && !m.removeT);
     if (old) old.removeT = time + 0.4;
