@@ -198,6 +198,7 @@ let chimed = false;
 let groupUntil = -1;
 
 function startGroup() {
+  sound.bgmDuck('group', -12.0, 0.1, 2.0, 1.5);
   const kindName = GROUP_KINDS[groupIndex % GROUP_KINDS.length];
   groupIndex++;
   const order = [5, 4, 3, 2, 1, 0];
