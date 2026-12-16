@@ -1276,7 +1276,7 @@ const sfx = (() => {
   let ac = null, master = null, noise = null, cutGain = null, whooshGain = null, whooshFilt = null;
   let birdT = 12;
   function init() {
-    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    if (ac) { if (ac.state === 'suspended') ac.resume(); startBgm(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     ac = new AC();
@@ -1298,6 +1298,61 @@ const sfx = (() => {
     whooshFilt = ac.createBiquadFilter(); whooshFilt.type = 'lowpass'; whooshFilt.frequency.value = 500; whooshFilt.Q.value = 0.4;
     whooshGain = ac.createGain(); whooshGain.gain.value = 0;
     src2.connect(whooshFilt); whooshFilt.connect(whooshGain); whooshGain.connect(master); src2.start();
+    startBgm();
+  }
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d06 準拠）
+  // ルーティング: BGM用 GainNode を既存 master の配下に接続。
+  // 定数: LOOP_START=13.3, LOOP_END=98.7, BGM_GAIN=0.100,
+  //       CUT_DUCK_GAIN=0.056, GUST_DUCK_GAIN=0.050, POP_DUCK_GAIN=0.063
+  // ------------------------------------------------------------------
+  let bgmGain = null, bgmSrc = null, bgmStarted = false, bgmCutOn = false;
+  const bgmDucks = {}, bgmHolds = {};
+  const BGM_BASE = 0.100;
+  function bgmTarget() {
+    let t = BGM_BASE;
+    for (const k in bgmDucks) t = Math.min(t, bgmDucks[k].g);
+    for (const k in bgmHolds) t = Math.min(t, bgmHolds[k]);
+    return t;
+  }
+  function bgmApply(tau) {
+    if (!bgmGain || !ac) return;
+    bgmGain.gain.setTargetAtTime(bgmTarget(), ac.currentTime, tau || 0.08);
+  }
+  function bgmDuckAbs(key, g, attack, hold, release) {
+    bgmDucks[key] = { g, exp: Date.now() + (attack + hold) * 1000, rel: release };
+    bgmApply(Math.max(0.02, attack / 3));
+    setTimeout(() => bgmDuckExpire(key), (attack + hold) * 1000 + 40);
+  }
+  function bgmDuckExpire(key) {
+    const d = bgmDucks[key]; if (!d) return;
+    const remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(() => bgmDuckExpire(key), remain); return; }
+    delete bgmDucks[key];
+    bgmApply(Math.max(0.02, d.rel / 3));
+  }
+  function bgmHoldSet(key, g, tau) {
+    if (g === null) { if (key in bgmHolds) { delete bgmHolds[key]; bgmApply(tau || 0.2); } return; }
+    const isNew = !(key in bgmHolds);
+    bgmHolds[key] = g;
+    if (isNew) bgmApply(tau || 0.1);
+  }
+  function startBgm() {
+    if (bgmStarted || !ac) return;
+    bgmStarted = true;
+    try {
+      bgmGain = ac.createGain(); bgmGain.gain.value = 0; bgmGain.connect(master);
+      fetch('bgm_d06.mp3').then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ac.decodeAudioData(ab))
+        .then((buf) => {
+          const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = 13.3; src.loopEnd = Math.min(98.7, buf.duration);
+          src.connect(bgmGain); src.start(0, 2.7); bgmSrc = src;
+          bgmGain.gain.setTargetAtTime(bgmTarget(), ac.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: bgmGain, ctxState: () => ac && ac.state };
+        })
+        .catch(() => { bgmStarted = false; bgmGain = null; });
+    } catch (e) { bgmStarted = false; }
   }
   function out(pan) {
     if (ac.createStereoPanner) { const p = ac.createStereoPanner(); p.pan.value = clamp(pan, -1, 1); p.connect(master); return p; }
@@ -1328,14 +1383,23 @@ const sfx = (() => {
     get ready() { return !!ac; },
     tick(strength) { grain(1800 + Math.random() * 1600, 1.4, 0.035, 0.05 * strength, -0.5); },
     clunk() { tone(150, 0.09, 0.05, 'triangle', 0, 0.7, -0.5); },
-    cut(level) { if (cutGain) cutGain.gain.setTargetAtTime(level * 0.06, ac.currentTime, 0.06); },
+    cut(level) {
+      if (cutGain) cutGain.gain.setTargetAtTime(level * 0.06, ac.currentTime, 0.06);
+      const on = level > 0.03;
+      if (on !== bgmCutOn) {
+        bgmCutOn = on;
+        if (on) bgmHoldSet('cut', 0.056, 0.017); else bgmHoldSet('cut', null, 0.17);
+      }
+    },
     lift() { tone(520, 0.12, 0.04, 'sine', 0, 1.5); grain(900, 1, 0.05, 0.04); },
     insert() { tone(260, 0.07, 0.07, 'triangle', 0, 0.6, -0.5); grain(1200, 1.2, 0.06, 0.06, -0.5); },
     pop(i) {
       tone(midi(72 + NOTE[i % 12] % 12), 0.5, 0.06, 'sine', 0, 1, 0);
       tone(midi(84 + NOTE[i % 12] % 12), 0.3, 0.02, 'sine', 0, 1, 0);
       tone(700, 0.16, 0.05, 'sine', 0, 0.45, -0.3);
+      bgmDuckAbs('pop', 0.063, 0.05, 0.1, 0.3);
     },
+    bgmGust(dur) { bgmDuckAbs('gust', 0.050, 0.1, dur, 1.0); },
     land(pan) { for (let k = 0; k < 6; k++) grain(3000 + Math.random() * 3000, 1.2, 0.02, 0.03, pan, k * 0.025); },
     rustle(n, pan) { for (let k = 0; k < n; k++) grain(3200 + Math.random() * 4500, 1.6, 0.008 + Math.random() * 0.018, 0.012 + Math.random() * 0.03, pan + (Math.random() - 0.5) * 0.6, Math.random() * 0.05); },
     poke(i, pan) {
@@ -1363,6 +1427,7 @@ const sfx = (() => {
 const wind = { gust: null, nextGust: 0, billow: 0, gustLevel: 0 };
 function startGust(peak, dur) {
   wind.gust = { t0: T, dur, peak };
+  sfx.bgmGust(dur);
 }
 function updateWind(dt) {
   WU.uTime.value = T;
