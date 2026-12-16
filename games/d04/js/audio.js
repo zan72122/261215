@@ -3,7 +3,7 @@
 var SND = (function () {
   var ctx = null, master = null, noiseBuf = null, verb = null, stretch = null;
   function init() {
-    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); startBgm(); return; }
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return;
     ctx = new AC();
@@ -24,6 +24,86 @@ var SND = (function () {
     // iOS の無音解除
     var b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();
     s.buffer = b; s.connect(ctx.destination); s.start(0);
+    startBgm();
+  }
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d04 準拠）
+  // ルーティング: bgmGain を master／comp を通さず ctx.destination へ直結。
+  // ループ 0.0〜80.0秒、基準ゲイン 0.158（-16.0 dB）。
+  // ------------------------------------------------------------------
+  var BGM = {
+    url: 'bgm_d04.mp3', base: 0.158, startOffset: 0, loopStart: 0, loopEnd: 80.0,
+    gain: null, src: null, buf: null, started: false, el: null, useEl: false,
+    ducks: {}, holds: {}, stopped: false,
+  };
+  function bgmTarget() {
+    if (BGM.stopped) return 0;
+    var t = BGM.base;
+    for (var k in BGM.ducks) t = Math.min(t, BGM.ducks[k].g);
+    for (var k2 in BGM.holds) t = Math.min(t, BGM.holds[k2]);
+    return t;
+  }
+  function bgmApply(tau) {
+    var t = bgmTarget();
+    if (BGM.useEl) { if (BGM.el) BGM.el.volume = Math.min(1, t); return; }
+    if (!BGM.gain || !ctx) return;
+    BGM.gain.gain.setTargetAtTime(t, ctx.currentTime, tau || 0.08);
+  }
+  function bgmDuck(key, db, attack, hold, release) {
+    BGM.ducks[key] = { g: BGM.base * Math.pow(10, db / 20), exp: Date.now() + (attack + hold) * 1000, rel: release };
+    bgmApply(Math.max(0.02, attack / 3));
+    setTimeout(function () { bgmDuckExpire(key); }, (attack + hold) * 1000 + 40);
+  }
+  function bgmDuckExpire(key) {
+    var d = BGM.ducks[key]; if (!d) return;
+    var remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(function () { bgmDuckExpire(key); }, remain); return; }
+    delete BGM.ducks[key];
+    bgmApply(Math.max(0.02, d.rel / 3));
+  }
+  function bgmHold(key, gainVal, tau) {
+    if (gainVal === null || gainVal === undefined) {
+      if (key in BGM.holds) { delete BGM.holds[key]; bgmApply(tau || 0.2); }
+      return;
+    }
+    var isNew = !(key in BGM.holds);
+    BGM.holds[key] = gainVal;
+    if (isNew) bgmApply(tau || 0.1);
+  }
+  function startBgm() {
+    if (BGM.started || !ctx) return;
+    BGM.started = true;
+    try {
+      BGM.gain = ctx.createGain(); BGM.gain.gain.value = 0;
+      BGM.gain.connect(ctx.destination);
+      fetch(BGM.url).then(function (r) { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then(function (ab) { return ctx.decodeAudioData(ab); })
+        .then(function (buf) {
+          BGM.buf = buf;
+          var src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = BGM.loopStart; src.loopEnd = Math.min(BGM.loopEnd, buf.duration);
+          src.connect(BGM.gain); src.start(0, BGM.startOffset); BGM.src = src;
+          BGM.gain.gain.setTargetAtTime(bgmTarget(), ctx.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: BGM.gain, ctxState: function () { return ctx && ctx.state; } };
+        })
+        .catch(function () { bgmStartElement(); });
+    } catch (e) { bgmStartElement(); }
+  }
+  function bgmStartElement() {
+    // file:// 直開き等で fetch が失敗した場合のフォールバック（設計書 §6）
+    try {
+      var a = new Audio(); a.preload = 'auto'; a.src = BGM.url; a.volume = 0;
+      a.addEventListener('timeupdate', function () { if (a.currentTime >= BGM.loopEnd) { try { a.currentTime = BGM.loopStart; } catch (e) {} } });
+      BGM.el = a; BGM.useEl = true;
+      var p = a.play();
+      var done = function () { a.volume = Math.min(1, bgmTarget()); window.__lyriaBgm = { started: true, mode: 'element', el: a }; };
+      if (p && p.then) p.then(done).catch(function () {}); else done();
+    } catch (e) { /* BGM がなくても遊べる */ }
+  }
+  // フェーズ連動ダッキング（PEEL〜DETACH の間だけ -5.0 dB、FLY で復帰）
+  function setPhase(ph) {
+    if (ph === 'PEEL') bgmHold('peel', BGM.base * Math.pow(10, -5.0 / 20), 0.083);
+    else if (ph === 'FLY' || ph === 'ROOM' || ph === 'MAKE' || ph === 'RETURN') bgmHold('peel', null, 0.27);
   }
   function ok() { return ctx && ctx.state === 'running'; }
   function env(g, t, a, peak, dec) {
@@ -79,8 +159,10 @@ var SND = (function () {
       s.connect(f); f.connect(g); g.connect(master);
       s.start(); lfo.start();
       pourNode = { s: s, g: g, lfo: lfo };
+      bgmHold('pour', BGM.base * Math.pow(10, -2.5 / 20), 0.1);
     } else if (!on && pourNode) {
       var p = pourNode; pourNode = null;
+      bgmHold('pour', null, 0.2);
       p.g.gain.cancelScheduledValues(ctx.currentTime);
       p.g.gain.setValueAtTime(p.g.gain.value, ctx.currentTime);
       p.g.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.25);
@@ -147,6 +229,7 @@ var SND = (function () {
     var t = ctx.currentTime + 0.05;
     var notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
     for (var i = 0; i < notes.length; i++) tone(notes[i], t + i * 0.16, 1.6, 0.045, 'sine', true);
+    bgmDuck('chime', -9.0, 0.08, 1.6, 1.2);
   }
   function bell(k) {
     if (!ok()) return;
@@ -155,6 +238,7 @@ var SND = (function () {
     var f = scale[(k || 0) % scale.length];
     tone(f, t, 1.0, 0.05, 'sine', true);
     tone(f * 2.01, t, 0.5, 0.015, 'sine', true);
+    bgmDuck('bell', -3.0, 0.05, 0.35, 0.7);
   }
   function tick() {
     if (!ok()) return;
@@ -164,6 +248,7 @@ var SND = (function () {
   return {
     init: init, plop: plop, pour: pour, crackle: crackle, stretchTone: stretchTone, snap: snap,
     release: release, whoosh: whoosh, stick: stick, chime: chime, bell: bell, tick: tick,
+    setPhase: setPhase,
     ready: function () { return !!ctx; }
   };
 })();
