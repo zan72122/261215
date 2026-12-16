@@ -320,6 +320,7 @@
     }
     wake() {
       if (!this.bodies.length) return false;
+      if (G.audio.bgmDuckWake) G.audio.bgmDuckWake();
       this.awake = 3.4;
       for (const b of this.bodies) { b.cat.tgx = 0; b.cat.tgy = -0.02; b.cat.blinkT = G.rand(0.6, 1.6); }
       const k = this.bodies.find((b) => b.cat.kitten) || this.bodies[0];
