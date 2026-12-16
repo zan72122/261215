@@ -16,6 +16,7 @@
   A.init = function () {
     if (A.ctx) {
       if (A.ctx.state !== 'running') unlock();
+      A.startBgm();
       return;
     }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -47,7 +48,76 @@
     A.rollGain = g; A.rollLP = lp;
     unlock();
     A.ok = true;
+    A.startBgm();
   };
+
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d03 準拠）
+  // ルーティング: bgmGain を master／comp を通さず ctx.destination へ直結。
+  // ループ 8.9〜75.1秒、基準ゲイン 0.126（-18.0 dB）。
+  // ------------------------------------------------------------------
+  const BGM = {
+    url: 'bgm_d03.mp3', base: 0.126, startOffset: 0, loopStart: 8.9, loopEnd: 75.1,
+    gain: null, src: null, buf: null, started: false, el: null, useEl: false,
+    ducks: {}, holds: {}, stopped: false,
+  };
+  function bgmTarget() {
+    if (BGM.stopped) return 0;
+    let t = BGM.base;
+    for (const k in BGM.ducks) t = Math.min(t, BGM.ducks[k].g);
+    for (const k in BGM.holds) t = Math.min(t, BGM.holds[k]);
+    return t;
+  }
+  function bgmApply(tau) {
+    const t = bgmTarget();
+    if (BGM.useEl) { if (BGM.el) BGM.el.volume = Math.min(1, t); return; }
+    if (!BGM.gain || !A.ctx) return;
+    BGM.gain.gain.setTargetAtTime(t, A.ctx.currentTime, tau || 0.08);
+  }
+  function bgmDuck(key, db, attack, hold, release) {
+    BGM.ducks[key] = { g: BGM.base * Math.pow(10, db / 20), exp: Date.now() + (attack + hold) * 1000, rel: release };
+    bgmApply(Math.max(0.02, attack / 3));
+    setTimeout(() => bgmDuckExpire(key), (attack + hold) * 1000 + 40);
+  }
+  function bgmDuckExpire(key) {
+    const d = BGM.ducks[key]; if (!d) return;
+    const remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(() => bgmDuckExpire(key), remain); return; }
+    delete BGM.ducks[key];
+    bgmApply(Math.max(0.02, d.rel / 3));
+  }
+  A.bgmDuckWake = function () { bgmDuck('wake', -6.0, 0.08, 1.0, 1.0); };
+  A.startBgm = function () {
+    if (BGM.started || !A.ctx) return;
+    BGM.started = true;
+    const ctx = A.ctx;
+    try {
+      BGM.gain = ctx.createGain(); BGM.gain.gain.value = 0;
+      BGM.gain.connect(ctx.destination);
+      fetch(BGM.url).then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => {
+          BGM.buf = buf;
+          const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = BGM.loopStart; src.loopEnd = Math.min(BGM.loopEnd, buf.duration);
+          src.connect(BGM.gain); src.start(0, BGM.startOffset); BGM.src = src;
+          BGM.gain.gain.setTargetAtTime(bgmTarget(), ctx.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: BGM.gain, ctxState: () => A.ctx && A.ctx.state };
+        })
+        .catch(() => bgmStartElement());
+    } catch (e) { bgmStartElement(); }
+  };
+  function bgmStartElement() {
+    // file:// 直開き等で fetch が失敗した場合のフォールバック（設計書 §6）
+    try {
+      const a = new Audio(); a.preload = 'auto'; a.src = BGM.url; a.volume = 0;
+      a.addEventListener('timeupdate', () => { if (a.currentTime >= BGM.loopEnd) { try { a.currentTime = BGM.loopStart; } catch (e) {} } });
+      BGM.el = a; BGM.useEl = true;
+      const p = a.play();
+      const done = () => { a.volume = Math.min(1, bgmTarget()); window.__lyriaBgm = { started: true, mode: 'element', el: a }; };
+      if (p && p.then) p.then(done).catch(() => {}); else done();
+    } catch (e) { /* BGM がなくても遊べる */ }
+  }
 
   const now = () => A.ctx.currentTime;
 
@@ -88,6 +158,7 @@
     o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 1.7, t + 0.06);
     const g = ctx.createGain(); env(g, t, 0.1, 0.006, 0.1);
     o.connect(g); g.connect(A.master); o.start(t); o.stop(t + 0.15);
+    bgmDuck('candy', -3.0, 0.05, 0.5, 0.7);
   };
 
   // いっせいに目をあける「きらん」
@@ -99,6 +170,7 @@
       const g = ctx.createGain(); env(g, t + dt, 0.07, 0.01, 1.3);
       o.connect(g); g.connect(A.master); o.start(t + dt); o.stop(t + dt + 1.5);
     });
+    bgmDuck('wake', -6.0, 0.08, 1.0, 1.0);
   };
 
   // 「にゃ」：のこぎり波を声道っぽいフィルターに通す
@@ -127,6 +199,7 @@
     const g2 = ctx.createGain(); g2.gain.value = 0.35;
     o.connect(bp); bp.connect(lp); o.connect(bp2); bp2.connect(g2); g2.connect(lp); lp.connect(g); g.connect(A.master);
     o.start(t); vib.start(t); o.stop(t + dur + 0.05); vib.stop(t + dur + 0.05);
+    bgmDuck('meow', -4.0, 0.03, 0.4, 0.6);
   };
 
   // ガラス瓶に入る「ちん」
@@ -173,5 +246,6 @@
     o.frequency.setValueAtTime(660, t); o.frequency.exponentialRampToValueAtTime(440, t + 0.6);
     const g = ctx.createGain(); env(g, t, 0.05, 0.15, 0.6);
     o.connect(g); g.connect(A.master); o.start(t); o.stop(t + 0.9);
+    bgmDuck('sleep', -6.0, 0.1, 1.5, 1.2);
   };
 })();
