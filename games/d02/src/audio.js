@@ -16,6 +16,17 @@ export class Sound {
     this.cache = new Map();
     this.active = 0;
     this.ready = false;
+    // Lyria BGM 用の状態（追加実装）
+    this.bgmStarted = false;
+    this.bgmGain = null;
+    this.bgmSrc = null;
+    this.bgmEl = null;
+    this.bgmUseEl = false;
+    this.bgmBase = 0.100;
+    this.bgmLoopEnd = 50.0;
+    this.bgmDucks = {};
+    this.bgmHolds = {};
+    this._rollOn = false;
   }
 
   unlock() {
@@ -60,12 +71,95 @@ export class Sound {
       });
     }
     if (this.ctx.state !== 'running') this.ctx.resume();
+    this.startBgm();
+  }
+  // ------------------------------------------------------------------
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d02 準拠）
+  // 採用ファイルは編集版 bgm_d02.mp3（Cメジャーへ -2半音移調＋120→80 BPM、
+  // 0〜50.0秒切り抜き＋正規化済み）。ファイルの中身を bgm_d02_alt.mp3
+  // （無編集 0〜20.5秒）に差し替えれば、ループ終端は実尺で自動的に
+  // 20.5秒へ切り替わる（loopEnd = min(50.0, buf.duration)）。
+  // ルーティング: bgmGain を master／comp を通さず ctx.destination へ直結。
+  // 基準ゲイン 0.100（-20.0 dB）。
+  // ------------------------------------------------------------------
+  startBgm() {
+    if (this.bgmStarted || !this.ctx) return;
+    this.bgmStarted = true;
+    const ctx = this.ctx;
+    try {
+      const g = ctx.createGain(); g.gain.value = 0;
+      g.connect(ctx.destination);
+      this.bgmGain = g;
+      fetch('bgm_d02.mp3').then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => {
+          const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = 0; src.loopEnd = Math.min(this.bgmLoopEnd, buf.duration);
+          src.connect(g); src.start(0, 0); this.bgmSrc = src;
+          g.gain.setTargetAtTime(this.bgmTarget(), ctx.currentTime, 0.33);
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: g, ctxState: () => this.ctx && this.ctx.state };
+        })
+        .catch(() => this.bgmStartElement());
+    } catch (e) { this.bgmStartElement(); }
+  }
+  bgmStartElement() {
+    // file:// 直開き等で fetch が失敗した場合のフォールバック（設計書 §6）
+    try {
+      const a = new Audio(); a.preload = 'auto'; a.src = 'bgm_d02.mp3'; a.volume = 0;
+      const end = this.bgmLoopEnd;
+      a.addEventListener('timeupdate', () => { if (a.currentTime >= end) { try { a.currentTime = 0; } catch (e) {} } });
+      this.bgmEl = a; this.bgmUseEl = true;
+      const p = a.play();
+      const done = () => { a.volume = Math.min(1, this.bgmTarget()); window.__lyriaBgm = { started: true, mode: 'element', el: a }; };
+      if (p && p.then) p.then(done).catch(() => {}); else done();
+    } catch (e) { /* BGM がなくても遊べる */ }
+  }
+  bgmTarget() {
+    let t = this.bgmBase;
+    for (const k in this.bgmDucks) t = Math.min(t, this.bgmDucks[k].g);
+    for (const k in this.bgmHolds) t = Math.min(t, this.bgmHolds[k]);
+    return t;
+  }
+  bgmApply(tau) {
+    const t = this.bgmTarget();
+    if (this.bgmUseEl) { if (this.bgmEl) this.bgmEl.volume = Math.min(1, t); return; }
+    if (!this.bgmGain || !this.ctx) return;
+    this.bgmGain.gain.setTargetAtTime(t, this.ctx.currentTime, tau || 0.08);
+  }
+  bgmDuck(key, db, attack, hold, release) {
+    if (!this.bgmGain && !this.bgmUseEl) return;
+    this.bgmDucks[key] = { g: this.bgmBase * Math.pow(10, db / 20), exp: Date.now() + (attack + hold) * 1000, rel: release };
+    this.bgmApply(Math.max(0.02, attack / 3));
+    setTimeout(() => this.bgmDuckExpire(key), (attack + hold) * 1000 + 40);
+  }
+  bgmDuckExpire(key) {
+    const d = this.bgmDucks[key]; if (!d) return;
+    const remain = d.exp - Date.now();
+    if (remain > 30) { setTimeout(() => this.bgmDuckExpire(key), remain); return; }
+    delete this.bgmDucks[key];
+    this.bgmApply(Math.max(0.02, d.rel / 3));
+  }
+  bgmHoldSet(key, gainVal, tau) {
+    if (gainVal === null || gainVal === undefined) {
+      if (key in this.bgmHolds) { delete this.bgmHolds[key]; this.bgmApply(tau || 0.2); }
+      return;
+    }
+    const isNew = !(key in this.bgmHolds);
+    this.bgmHolds[key] = gainVal;
+    if (isNew) this.bgmApply(tau || 0.1);
   }
 
   setRumble(n) {
     if (!this.rumble) return;
     const v = Math.min(0.16, n * 0.018);
     this.rumble.gain.setTargetAtTime(v, this.ctx.currentTime, 0.4);
+    // ゴロゴロ再生中は BGM を -3.0 dB ダッキング（設計書 §4）
+    const on = n > 0;
+    if (on !== this._rollOn) {
+      this._rollOn = on;
+      if (on) this.bgmHoldSet('roll', this.bgmBase * Math.pow(10, -3.0 / 20), 0.083);
+      else this.bgmHoldSet('roll', null, 0.27);
+    }
   }
 
   whenRunning(fn) {
@@ -187,5 +281,6 @@ export class Sound {
     const t = this.ctx.currentTime + 0.05;
     const notes = [72, 76, 79, 84];
     notes.forEach((m, i) => this.play('vibe', m, t + i * 0.42, 0.12, 0));
+    this.bgmDuck('chime', -9.0, 0.08, 1.6, 1.2);
   }
 }
