@@ -1,5 +1,9 @@
 // やさしい音：最初のタップで WebAudio を初期化。音階はペンタトニックで、どれが重なっても濁らない
 const PENTA = [0, 2, 4, 7, 9];
+// Lyria BGM 定数（配置設計 DESIGN_d08 §6）
+const BGM_URL = 'assets/bgm.mp3';
+const BGM_BASE = 0.39;
+const BGM_DUCK = 0.138;
 const noteHz = (i, base = 523.25) => {
   const oct = Math.floor(i / 5), k = ((i % 5) + 5) % 5;
   return base * Math.pow(2, oct + PENTA[k] / 12);
@@ -11,6 +15,10 @@ export class Sound {
     this.master = null;
     this.lastPlip = 0;
     this.padNodes = null;
+    this.bgmStarted = false;
+    this.bgmGain = null;
+    this.bgmSrc = null;
+    this.ringDucked = false;
   }
   unlock() {
     try {
@@ -30,9 +38,43 @@ export class Sound {
         const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(0);
         this.noise = this.makeNoise();
         this.startAmbient();
+        this.startBgm(BGM_URL);
       }
+      if (this.ctx && !this.bgmStarted) this.startBgm(BGM_URL);
       if (this.ctx.state === 'suspended') this.ctx.resume();
     } catch (e) { /* 音が出なくても遊べる */ }
+  }
+  // Lyria BGM（追加実装：既存の音には一切触れない。配置設計 DESIGN_d08 準拠）
+  // BGM用 GainNode を既存 master の配下に接続し、合算で -18.0 dB にする。
+  // ループ 6.4〜108.8秒。魚の輪イベント中は setRingDuck で -9.0 dB に下げる。
+  startBgm(url) {
+    if (this.bgmStarted || !this.ctx) return;
+    this.bgmStarted = true;
+    const ctx = this.ctx;
+    try {
+      const g = ctx.createGain();
+      g.gain.value = this.ringDucked ? BGM_DUCK : BGM_BASE;
+      g.connect(this.master);
+      this.bgmGain = g;
+      fetch(url).then((r) => { if (!r.ok) throw new Error('http'); return r.arrayBuffer(); })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((buf) => {
+          const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+          src.loopStart = 6.4; src.loopEnd = Math.min(108.8, buf.duration);
+          src.connect(g); src.start(0, 0); this.bgmSrc = src;
+          window.__lyriaBgm = { started: true, mode: 'webaudio', gainNode: g, ctxState: () => this.ctx && this.ctx.state };
+        })
+        .catch(() => { this.bgmStarted = false; this.bgmGain = null; });
+    } catch (e) { this.bgmStarted = false; }
+  }
+  setRingDuck(active) {
+    this.ringDucked = !!active;
+    if (!this.bgmGain || !this.ctx) return;
+    const t = this.ctx.currentTime;
+    const target = active ? BGM_DUCK : BGM_BASE;
+    this.bgmGain.gain.cancelScheduledValues(t);
+    this.bgmGain.gain.setValueAtTime(this.bgmGain.gain.value, t);
+    this.bgmGain.gain.linearRampToValueAtTime(target, t + (active ? 0.35 : 3.0));
   }
   get ok() { return this.ctx && this.ctx.state === 'running'; }
   suspend() { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); }
